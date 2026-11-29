@@ -413,7 +413,7 @@
       if (j.due && j.due >= from){ const ev = deliveryEvent(j); out[hexId("d" + j.id)] = {summary: ev.title, description: ev.details, ...timed(j.due, "10:00", 30), reminders:{useDefault:false, overrides:[{method:"popup", minutes:0}, {method:"popup", minutes:1440}]}, colorId:"11"}; }
     }
     // the 10 AM and 2 PM summaries, written ahead for the coming week so the phone/computer reminds you even when the app is closed
-    for (let i = 0; i < 7; i++){
+    for (let i = 0; i < 30; i++){
       const day = addDays(todayStr(), i), items = digestItems(day); if (!items.length) continue;
       const desc = items.slice(0, 8).map(x => "• " + x.text).join("\n") + "\n\nمن دفتر المصمم";
       for (const [h0, ttl] of [[10, "🔔 صباح الخير: "], [14, "🔔 تذكير الضهر: "]])
