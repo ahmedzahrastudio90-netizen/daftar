@@ -609,6 +609,14 @@
     const nx = bodyOf(j); nx.status = "done"; nx.delivered = todayStr(); nx.phases = list.map(p => p.done ? p : {...p, done:true, doneDate:todayStr()});
     store.save(j.id, nx); praise("تم تسليم " + (j.title || "المشروع"), true);
   }
+  function notifyCard(){
+    if (!("Notification" in window) || Notification.permission !== "default") return null;
+    if (!allMeets().some(({m}) => !m.done && m.date && daysUntil(m.date) >= 0 && daysUntil(m.date) <= 1) && !jobs.length) return null;
+    return h("div",{class:"wa-card",style:"background:var(--grad-soft),var(--card)"},
+      h("span",{class:"ic",style:"background:var(--grad);color:#fff"}, "🔔"),
+      h("div",{class:"tx"}, h("b",null,"اسمح بالإشعارات"), h("span",null,"عشان أفكّرك بالميتنجات والتسليمات على الشاشة.")),
+      h("button",{class:"btn primary sm",type:"button",onclick:enableNotify},"اسمح"));
+  }
   function calCard(){
     if (!settings.drive || gauth.cal || LS.get("ledger.hideCal", false)) return null;
     return h("div",{class:"wa-card",style:"background:var(--grad-soft),var(--card)"},
@@ -816,7 +824,7 @@
   }
   function viewHome(){
     if (!jobs.length && !expenses.length) return [waCard(), installCard(), emptyFirst()];
-    return [waCard(), digestCard(), calCard(), installCard(), linkCard(), meetingsPanel(), deliveriesPanel(), transitPanel(), moneyHead(), moneyCards(), rateLine()];
+    return [waCard(), notifyCard(), digestCard(), calCard(), installCard(), linkCard(), meetingsPanel(), deliveriesPanel(), transitPanel(), moneyHead(), moneyCards(), rateLine()];
   }
 
   // ---------- accounts ----------
@@ -2342,6 +2350,16 @@
     const reloadWhenFree = () => { if (reloaded) return; if (document.documentElement.hasAttribute("data-splash") || document.querySelector("dialog[open]")){ setTimeout(reloadWhenFree, 1500); return; } reloaded = true; location.reload(); };
     navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadController) reloadWhenFree(); });
     navigator.serviceWorker.register("sw.js").then(r => r.update()).catch(()=>{});
+  }
+  // test link: …/#try-meeting makes a sample meeting 32 minutes from now, so the "30 minutes before" alert comes in ~2 minutes
+  if (location.hash === "#try-meeting"){
+    try { history.replaceState(null, "", location.pathname + "#home"); } catch(e){}
+    view = "home";
+    const at = new Date(Date.now() + 32 * 60e3), tm = String(at.getHours()).padStart(2,"0") + ":" + String(at.getMinutes()).padStart(2,"0");
+    const d0 = at.getFullYear() + "-" + String(at.getMonth()+1).padStart(2,"0") + "-" + String(at.getDate()).padStart(2,"0");
+    const id = newId(); all[id] = {id, kind:"meet", title:"ميتنج تجريبي 🔔", with:"تجربة الإشعارات", date:d0, time:tm, notes:"اتعمل عشان نجرب الإشعارات — امسحه بعد التجربة", done:false, updatedAt:Date.now(), dirty:true};
+    persist(); refreshJobs(); scheduleSync(); setTimeout(() => scheduleCal(0), 1500);
+    setTimeout(() => toast("اتعمل ميتنج تجريبي الساعة " + fmtTime(tm) + " — الإشعار هيوصلك بعد دقيقتين تقريباً", 8000), 4200);
   }
   if (location.hash.startsWith("#pair=")){ const code = location.hash; try { history.replaceState(null, "", location.pathname + "#home"); } catch(e){} setTimeout(() => applyPair(code), 300); }
   if (isLocked()){ if (settings.lock && settings.lock.on) renderLock(); else document.documentElement.removeAttribute("data-locked"); }
