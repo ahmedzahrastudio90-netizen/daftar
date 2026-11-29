@@ -2364,6 +2364,7 @@
     setTimeout(async () => {
       if (settings.drive && navigator.onLine){ try { await accessToken(true); } catch(e){} }
       if (settings.drive && gauth.cal){
+        for (let i = 0; i < 30 && calBusy; i++) await new Promise(r => setTimeout(r, 500));
         try { await calSync(); } catch(e){}
         const ok = LS.get("ledger.calSynced", {})[hexId("m" + id)];
         toast(ok ? "✓ اتحط في Google Calendar. اقفل التطبيق دلوقتي — الإشعار هيوصلك الساعة " + alertTxt : "مقدرتش أحطه في التقويم. اتأكد من النت وجرّب تاني.", 12000);
