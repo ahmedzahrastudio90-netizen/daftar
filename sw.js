@@ -1,6 +1,6 @@
 /* Offline cache, WhatsApp share target, and a best-effort daily reminder. */
-const VERSION = "ledger-v33";
-const SHELL = ["./", "index.html", "app.js?v=33", "parser.js?v=33", "manifest.webmanifest", "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png",
+const VERSION = "ledger-v35";
+const SHELL = ["./", "index.html", "app.js?v=35", "parser.js?v=35", "manifest.webmanifest", "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png",
   "fonts/ibm-plex-sans-arabic-arabic-400-normal.woff2", "fonts/ibm-plex-sans-arabic-arabic-600-normal.woff2", "fonts/ibm-plex-sans-arabic-latin-400-normal.woff2",
   "fonts/ibm-plex-sans-arabic-latin-600-normal.woff2", "fonts/readex-pro-arabic-600-normal.woff2", "fonts/readex-pro-latin-600-normal.woff2", "fonts/ibm-plex-sans-arabic-arabic-700-normal.woff2", "lib/qrcode.js"];
 
@@ -64,8 +64,10 @@ async function checkDue() {
   const snap = await c.match("snapshot"), daysRes = await c.match("days"), last = await c.match("last");
   if (!snap) return;
   const today = new Date(); today.setHours(0, 0, 0, 0);
-  const key = today.toISOString().slice(0, 10);
-  if (last && (await last.text()) === key) return;
+  const now = new Date(), hr = now.getHours(), slot = hr >= 14 ? 14 : hr >= 10 ? 10 : 0;
+  if (!slot) return;
+  const key = today.getFullYear() + "-" + String(today.getMonth() + 1).padStart(2, "0") + "-" + String(today.getDate()).padStart(2, "0") + "@" + slot;
+  if (last && (await last.text()) >= key) return;
   const days = Number(daysRes ? await daysRes.text() : 7) || 7;
   const meetRes = await c.match("meetings");
   const kOf = (ds) => { const [y, m, d] = String(ds).split("-").map(Number); return Math.round((new Date(y, m - 1, d) - today) / 86400000); };
@@ -78,7 +80,7 @@ async function checkDue() {
   const lines = meets.map((m) => ({ at: m.date + (m.time || "99"), t: (m.k <= 1 ? left(m.k) + (m.time ? " " + m.time : "") + ": " : "") + (m.title || "ميتنج") + (m.client ? " — " + m.client : "") + (m.k > 1 ? " · " + left(m.k) : "") }))
     .concat(list.map((j) => ({ at: j.due + "00", t: "تسليم «" + j.title + "»" + (j.client ? " — " + j.client : "") + " · " + (j.k < 0 ? "متأخر " + word(-j.k) + "! خلصته؟" : j.k === 0 ? "النهارده! جاهز؟" : j.k === 1 ? "بكرة. خلصت الشغل؟" : left(j.k) + ". ماشي فيه؟") })))
     .sort((a, b) => a.at.localeCompare(b.at)).slice(0, 6).map((x) => "• " + x.t);
-  await self.registration.showNotification("فكّرتك 🔔", { body: lines.join("\n"), tag: "due-today", icon: "icons/icon-192.png", badge: "icons/icon-192.png", dir: "rtl", lang: "ar" });
+  await self.registration.showNotification(slot === 14 ? "تذكير الضهر 🔔" : "صباح الخير 🔔", { body: lines.join("\n"), tag: "due-today", icon: "icons/icon-192.png", badge: "icons/icon-192.png", dir: "rtl", lang: "ar" });
   if (self.navigator.setAppBadge) self.navigator.setAppBadge(lines.length).catch(() => {});
   await c.put("last", new Response(key));
 }

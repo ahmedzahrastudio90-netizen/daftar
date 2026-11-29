@@ -196,8 +196,8 @@
 
   // ---------- data writes ----------
   const store = {
-    async save(id, data){ all[id] = {...data, id, updatedAt: Date.now(), dirty: true}; persist(); refreshJobs(); render(); scheduleSync(); },
-    async remove(id){ all[id] = {id, deleted: true, updatedAt: Date.now(), dirty: true}; persist(); refreshJobs(); render(); scheduleSync(); }
+    async save(id, data){ all[id] = {...data, id, updatedAt: Date.now(), dirty: true}; persist(); refreshJobs(); render(); scheduleSync(); scheduleCal(); },
+    async remove(id){ all[id] = {id, deleted: true, updatedAt: Date.now(), dirty: true}; persist(); refreshJobs(); render(); scheduleSync(); scheduleCal(); }
   };
 
   // ---------- Google Sheet sync ----------
@@ -238,12 +238,13 @@
   const G = {
     client: "479845573465-cq6u247cdi3oa263bvlh35hvleop051t.apps.googleusercontent.com",
     auth: "https://daftar-auth.ahmedzahrastudio90.workers.dev",
-    scope: "https://www.googleapis.com/auth/drive.appdata",
+    scope: "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/calendar.app.created",
+    calScope: "https://www.googleapis.com/auth/calendar.app.created",
     api: "https://www.googleapis.com/drive/v3/files",
     up: "https://www.googleapis.com/upload/drive/v3/files",
     file: "daftar.json"
   };
-  const gauth = Object.assign({rt:"", at:"", exp:0, email:"", fileId:"", ver:""}, LS.get("ledger.gauth", {}));
+  const gauth = Object.assign({rt:"", at:"", exp:0, email:"", fileId:"", ver:"", cal:false}, LS.get("ledger.gauth", {}));
   const saveGauth = () => LS.set("ledger.gauth", gauth);
   let gBusy = false;
   const gsiReady = () => loadScript("https://accounts.google.com/gsi/client");
@@ -257,7 +258,7 @@
     if (!force && gauth.at && Date.now() < gauth.exp - 60000) return gauth.at;
     if (!gauth.rt) throw new Error("relogin");
     const d = await authPost("/refresh", {refresh_token: gauth.rt});
-    gauth.at = d.access_token; gauth.exp = Date.now() + n(d.expires_in || 3600) * 1000; saveGauth();
+    gauth.at = d.access_token; gauth.exp = Date.now() + n(d.expires_in || 3600) * 1000; if (d.scope) gauth.cal = d.scope.includes(G.calScope); saveGauth();
     return gauth.at;
   }
   async function gfetch(url, opt = {}, retry = true){
@@ -271,12 +272,12 @@
     gBusy = true; render();
     gsiReady().then(() => {
       google.accounts.oauth2.initCodeClient({
-        client_id: G.client, scope: G.scope, ux_mode: "popup", select_account: true,
+        client_id: G.client, scope: G.scope, ux_mode: "popup", select_account: !settings.drive, include_granted_scopes: true,
         callback: async (res) => {
           try {
             if (!res || !res.code) throw new Error("cancel");
             const d = await authPost("/token", {code: res.code});
-            Object.assign(gauth, {rt: d.refresh_token || "", at: d.access_token, exp: Date.now() + n(d.expires_in || 3600) * 1000, fileId: "", ver: ""});
+            Object.assign(gauth, {rt: d.refresh_token || "", at: d.access_token, exp: Date.now() + n(d.expires_in || 3600) * 1000, fileId: "", ver: "", cal: String(d.scope || "").includes(G.calScope)});
             // Google gives the long-lived key only on the first device; keep it in the app's hidden Drive folder for your other devices
             if (d.refresh_token) await keyFile(d.refresh_token).catch(() => {});
             else gauth.rt = await keyFile().catch(() => "");
@@ -287,7 +288,8 @@
             for (const j of Object.values(all)) j.dirty = true; persist();
             gBusy = false; syncErr = "";
             await driveSync();
-            toast(syncErr ? syncErr : "تم الدخول ✓ وبياناتك بتتزامن على كل أجهزتك");
+            toast(syncErr ? syncErr : gauth.cal ? "تم ✓ بياناتك بتتزامن، ومواعيدك بتنزل على Google Calendar" : "تم الدخول ✓ وبياناتك بتتزامن على كل أجهزتك", 5000);
+            scheduleCal(500);
           } catch(e){ gBusy = false; toast(e.message === "cancel" ? "اتلغى الدخول" : "تعذّر الدخول. جرّب تاني."); }
           render();
         },
@@ -363,8 +365,80 @@
       if (e.message === "gone" && !retried) again = true;
       else syncErr = e.message === "relogin" ? "سجّل الدخول بجوجل تاني" : "تعذّر الاتصال بجوجل درايف";
       if (!again && manual) toast(syncErr);
-    } finally { syncing = false; if (pulled || manual) render(); else renderSync(); }
+    } finally { syncing = false; if (pulled || manual) render(); else renderSync(); if (pulled) scheduleCal(); }
     if (again) return driveSync({retried: true});
+  }
+
+  // ---------- your Google Calendar: meetings and deliveries go in by themselves ----------
+  // A calendar called «دفتر المصمم» in your Google account; Google Calendar then reminds you on every phone and computer.
+  const CAL = {api:"https://www.googleapis.com/calendar/v3"};
+  let calBusy = false, calTimer = null;
+  const calMap = () => LS.get("ledger.calSynced", {});
+  async function cfetch(path, opt = {}){
+    const r = await fetch(CAL.api + path, {...opt, headers: {"Content-Type":"application/json", ...(opt.headers || {}), Authorization: "Bearer " + await accessToken()}});
+    return r;
+  }
+  // the calendar id is kept in the app's hidden Drive folder so every device uses the same calendar
+  async function calId(){
+    const saved = LS.get("ledger.calId", "");
+    if (saved) return saved;
+    const q = encodeURIComponent("name='calendar.json' and trashed=false");
+    const f = ((await (await gfetch(G.api + "?spaces=appDataFolder&q=" + q + "&fields=files(id)")).json()).files || [])[0];
+    if (f){ const id = ((await (await gfetch(G.api + "/" + f.id + "?alt=media")).json()) || {}).id; if (id){ LS.set("ledger.calId", id); return id; } }
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Africa/Cairo";
+    const r = await cfetch("/calendars", {method:"POST", body: JSON.stringify({summary:"دفتر المصمم", description:"مواعيد الميتنجات والتسليمات من تطبيق دفتر المصمم", timeZone: tz})});
+    if (!r.ok) throw new Error("cal");
+    const id = (await r.json()).id;
+    const fd = new FormData();
+    fd.append("metadata", new Blob([JSON.stringify({name:"calendar.json", parents:["appDataFolder"]})], {type:"application/json"}));
+    fd.append("file", new Blob([JSON.stringify({id})], {type:"application/json"}));
+    await gfetch(G.up + "?uploadType=multipart&fields=id", {method:"POST", body: fd}).catch(() => {});
+    LS.set("ledger.calId", id); return id;
+  }
+  const hexId = (s) => "dft" + [...new TextEncoder().encode(String(s))].map(b => b.toString(16).padStart(2, "0")).join("");
+  function calEvents(){
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Africa/Cairo", out = {}, from = addDays(todayStr(), -1);
+    const timed = (date, time, mins) => { const [hh, mm] = (time || "10:00").split(":").map(Number), e = new Date(0, 0, 1, hh, mm + mins);
+      return {start:{dateTime: date + "T" + String(hh).padStart(2,"0") + ":" + String(mm).padStart(2,"0") + ":00", timeZone: tz}, end:{dateTime: (e.getDate() > 1 ? addDays(date, 1) : date) + "T" + String(e.getHours()).padStart(2,"0") + ":" + String(e.getMinutes()).padStart(2,"0") + ":00", timeZone: tz}}; };
+    for (const {j, m} of allMeets()){
+      if (m.done || !m.date || m.date < from) continue;
+      const ev = meetingEvent(j, m);
+      const [mh, mi] = (m.time || "10:00").split(":").map(Number), morning = mh * 60 + mi - 600;
+      const ov = [{method:"popup", minutes:30}, {method:"popup", minutes:1440}]; if (morning > 60) ov.push({method:"popup", minutes:morning});
+      out[hexId("m" + m.id)] = {summary: ev.title, description: ev.details, ...timed(m.date, m.time || "10:00", 60), reminders:{useDefault:false, overrides:ov}, colorId:"7"};
+    }
+    for (const j of jobs){
+      if (!isOpen(j)) continue;
+      for (const p of phasesOf(j)) if (!p.done && p.due && p.due >= from){ const ev = deliveryEvent(j, p); out[hexId("d" + j.id + p.id)] = {summary: ev.title, description: ev.details, ...timed(p.due, "10:00", 30), reminders:{useDefault:false, overrides:[{method:"popup", minutes:0}, {method:"popup", minutes:1440}]}, colorId:"5"}; }
+      if (j.due && j.due >= from){ const ev = deliveryEvent(j); out[hexId("d" + j.id)] = {summary: ev.title, description: ev.details, ...timed(j.due, "10:00", 30), reminders:{useDefault:false, overrides:[{method:"popup", minutes:0}, {method:"popup", minutes:1440}]}, colorId:"11"}; }
+    }
+    // the 10 AM and 2 PM summaries, written ahead for the coming week so the phone/computer reminds you even when the app is closed
+    for (let i = 0; i < 7; i++){
+      const day = addDays(todayStr(), i), items = digestItems(day); if (!items.length) continue;
+      const desc = items.slice(0, 8).map(x => "• " + x.text).join("\n") + "\n\nمن دفتر المصمم";
+      for (const [h0, ttl] of [[10, "🔔 صباح الخير: "], [14, "🔔 تذكير الضهر: "]])
+        out[hexId("s" + day + "@" + h0)] = {summary: ttl + (items.length === 1 ? items[0].text : items.length + " حاجات جاية"), description: desc, ...timed(day, h0 + ":00", 10), reminders:{useDefault:false, overrides:[{method:"popup", minutes:0}]}, colorId:"2", transparency:"transparent"};
+    }
+    return out;
+  }
+  const hashOf = (o) => { const t = JSON.stringify(o); let x = 0; for (let i = 0; i < t.length; i++) x = (x * 31 + t.charCodeAt(i)) | 0; return String(x); };
+  function scheduleCal(ms){ clearTimeout(calTimer); calTimer = setTimeout(calSync, ms ?? 2500); }
+  async function calSync(){
+    if (!settings.drive || !gauth.cal || !navigator.onLine || calBusy) return;
+    calBusy = true;
+    try {
+      const cid = encodeURIComponent(await calId()), want = calEvents(), done = calMap();
+      for (const [id, body] of Object.entries(want)){
+        const hsh = hashOf(body); if (done[id] === hsh) continue;
+        let r = await cfetch("/calendars/" + cid + "/events/" + id, {method:"PUT", body: JSON.stringify({...body, status:"confirmed"})});
+        if (r.status === 404) r = await cfetch("/calendars/" + cid + "/events", {method:"POST", body: JSON.stringify({...body, id})});
+        if (r.status === 404 || r.status === 410){ LS.set("ledger.calId", ""); throw new Error("calgone"); }
+        if (r.ok || r.status === 409) done[id] = hsh;
+      }
+      for (const id of Object.keys(done)) if (!want[id]){ const r = await cfetch("/calendars/" + cid + "/events/" + id, {method:"DELETE"}); if (r.ok || r.status === 404 || r.status === 410) delete done[id]; }
+      LS.set("ledger.calSynced", done);
+    } catch(e){ if (e.message === "calgone") LS.set("ledger.calSynced", {}); }
+    finally { calBusy = false; }
   }
 
   window.addEventListener("online", () => { renderSync(); scheduleSync(300); fetchRates(); });
@@ -498,28 +572,30 @@
   // daily nudge: every meeting and delivery coming up, with a countdown, so nothing sneaks up on you
   // how often to nudge, from the length of the job (or the stage you're in now):
   // short (≤ 7 days): every day · up to a month: every day in the last third + a weekly check-in · longer: last week + weekly
-  function nudgeToday(start, due){
-    const k = daysUntil(due); if (k < 0) return true;
-    const total = start ? Math.max(1, daysBetween(start, due)) : 7, since = start ? -daysUntil(start) : 0;
+  function nudgeToday(start, due, ref){
+    const du = (d) => ref ? daysBetween(ref, d) : daysUntil(d);
+    const k = du(due); if (k < 0) return true;
+    const total = start ? Math.max(1, daysBetween(start, due)) : 7, since = start ? -du(start) : 0;
     if (since < 0) return false;
     if (total <= 7) return true;
     if (total <= 30) return k <= Math.max(3, Math.ceil(total / 3)) || (since > 0 && since % 7 === 0);
     return k <= 7 || (since > 0 && since % 7 === 0);
   }
   const leftWord = (k) => k === 0 ? "النهارده" : k === 1 ? "بكرة" : k === 2 ? "بعد بكرة" : "باقي " + dayWord(k);
-  function digestItems(){
-    const out = [];
+  // ref: the day the reminder is for (today by default; future days for the calendar copies)
+  function digestItems(ref){
+    const out = [], du = (d) => ref ? daysBetween(ref, d) : daysUntil(d);
     for (const {j, m} of allMeets()){
-      if (m.done || !m.date) continue; const k = daysUntil(m.date); if (k < 0 || k > 3) continue;
+      if (m.done || !m.date) continue; const k = du(m.date); if (k < 0 || k > 3) continue;
       const who = j ? (j.client || j.title || "") : (m.with || "");
       out.push({kind:"meet", k, at:m.date + (m.time || "99"), j, m,
         text: (k <= 1 ? leftWord(k) + (m.time ? " الساعة " + fmtTime(m.time) : "") + ": " : "") + (m.title || "ميتنج") + (who && !(m.title||"").includes(who) ? " — " + who : "") + (k > 1 ? " · " + leftWord(k) : "")});
     }
     for (const j of jobs){
-      if (!isOpen(j)) continue; const nd = nextDue(j); if (!nd.date) continue; const k = daysUntil(nd.date);
+      if (!isOpen(j)) continue; const nd = nextDue(j); if (!nd.date) continue; const k = du(nd.date);
       const ph = nd.label ? phasesOf(j).find(p => !p.done && p.due === nd.date) : null;
       const st = (ph && ph.start) || j.start || (j.createdAt || "").slice(0, 10);
-      if (!nudgeToday(st, nd.date)) continue;
+      if (!nudgeToday(st, nd.date, ref)) continue;
       const what = "تسليم «" + (nd.label || j.title || "") + "»" + (nd.label && j.title ? " (" + j.title + ")" : "") + (j.client ? " — " + j.client : "");
       out.push({kind:"due", k, at:nd.date + "00", j,
         text: k < 0 ? what + " · متأخر " + dayWord(-k) + "! خلصته؟" : k === 0 ? what + " · النهارده! جاهز؟" : k === 1 ? what + " · بكرة. خلصت الشغل؟" : what + " · " + leftWord(k) + ". ماشي فيه؟"});
@@ -533,6 +609,14 @@
     const nx = bodyOf(j); nx.status = "done"; nx.delivered = todayStr(); nx.phases = list.map(p => p.done ? p : {...p, done:true, doneDate:todayStr()});
     store.save(j.id, nx); praise("تم تسليم " + (j.title || "المشروع"), true);
   }
+  function calCard(){
+    if (!settings.drive || gauth.cal || LS.get("ledger.hideCal", false)) return null;
+    return h("div",{class:"wa-card",style:"background:var(--grad-soft),var(--card)"},
+      h("span",{class:"ic",style:"background:var(--grad);color:#fff"}, icon("i-cal")),
+      h("div",{class:"tx"}, h("b",null,"خلّي التقويم يفكّرك لوحده"), h("span",null,"أي ميتنج أو تسليم ينزل على Google Calendar ويفكّرك على الموبايل واللاب.")),
+      h("button",{class:"btn primary sm",type:"button",onclick:signIn},"فعّل"),
+      h("button",{class:"btn ghost sm",type:"button","aria-label":"إخفاء",onclick:()=>{ LS.set("ledger.hideCal", true); render(); }}, icon("i-x")));
+  }
   function digestCard(){
     if (LS.get("ledger.digestHide", "") === todayStr()) return null;
     const items = digestItems(); if (!items.length) return null;
@@ -544,6 +628,27 @@
         it.kind === "due" ? h("button",{class:"btn sm",type:"button",onclick:()=>readyNow(it.j)},"جاهز ✓")
           : it.j ? h("span",null, meetCheck(it.j, it.m)) : null))));
   }
+  // the daily summary: at 10 AM and again at 2 PM (or as soon as you open the app after those times)
+  const SLOTS = [10, 14];
+  let slotTimers = [];
+  async function digestNow(slot){
+    const key = todayStr() + "@" + slot;
+    if (settings.lastNotify === key || (settings.lastNotify || "") > key) return;
+    const dg = digestItems(); if (!dg.length) return;
+    settings.lastNotify = key; saveSettings();
+    const ttl = (slot === 14 ? "تذكير الضهر 🔔 " : "صباح الخير 🔔 ") + (dg.length === 1 ? "حاجة واحدة جاية" : dg.length + " حاجات جاية"), body = dg.slice(0, 6).map(x => "• " + x.text).join("\n");
+    if ("Notification" in window && Notification.permission === "granted"){
+      try { const reg = await navigator.serviceWorker?.getRegistration(); const opts = {body, tag:"digest", icon:"icons/icon-192.png", badge:"icons/icon-192.png", dir:"rtl", lang:"ar", renotify:true};
+        if (reg) reg.showNotification(ttl, opts); else new Notification(ttl, opts); } catch(e){}
+    } else if (!document.hidden) toast(ttl, 6000);
+  }
+  function digestSlots(){
+    slotTimers.forEach(clearTimeout); slotTimers = [];
+    const now = new Date(), hr = now.getHours() + now.getMinutes() / 60;
+    const due = SLOTS.filter(h0 => hr >= h0).pop();
+    if (due != null) digestNow(due);
+    for (const h0 of SLOTS) if (hr < h0){ const at = new Date(); at.setHours(h0, 0, 0, 0); slotTimers.push(setTimeout(() => digestNow(h0), at - now)); }
+  }
   async function reminders(){
     const badge = digestItems().length;
     try { if ("setAppBadge" in navigator) badge ? navigator.setAppBadge(badge) : navigator.clearAppBadge(); } catch(e){}
@@ -551,13 +656,7 @@
     // snapshot for the background check in sw.js
     try { if ("caches" in window){ const c = await caches.open("reminders"); await c.put("snapshot", new Response(JSON.stringify(jobs.filter(j=>isOpen(j)&&nextDue(j).date).map(j=>{ const nd = nextDue(j), ph = nd.label ? phasesOf(j).find(p => !p.done && p.due === nd.date) : null; return {title:j.title + (nd.label ? " (" + nd.label + ")" : ""), client:j.client, due:nd.date, start:(ph && ph.start) || j.start || (j.createdAt || "").slice(0, 10)}; })))); await c.put("meetings", new Response(JSON.stringify(allMeets().filter(({m})=>!m.done).map(({j,m})=>({title:m.title, client:j ? j.client : (m.with||""), date:m.date, time:m.time}))))); await c.put("days", new Response(String(settings.remindDays))); } } catch(e){}
     // once a day, when the app opens
-    const dg = digestItems();
-    if (dg.length && settings.lastNotify !== todayStr() && "Notification" in window && Notification.permission === "granted"){
-      settings.lastNotify = todayStr(); saveSettings();
-      try { const reg = await navigator.serviceWorker?.getRegistration(); const body = dg.slice(0, 6).map(x => "• " + x.text).join("\n");
-        const opts = {body, tag:"due-today", icon:"icons/icon-192.png", badge:"icons/icon-192.png", dir:"rtl", lang:"ar"};
-        const ttl = "فكّرتك 🔔 " + (dg.length === 1 ? "حاجة واحدة جاية" : dg.length + " حاجات جاية"); if (reg) reg.showNotification(ttl, opts); else new Notification(ttl, opts); } catch(e){}
-    }
+    digestSlots();
   }
   // test: a sample alert in 15 seconds on this device and on every device signed in with the same account
   async function testPing(){
@@ -717,7 +816,7 @@
   }
   function viewHome(){
     if (!jobs.length && !expenses.length) return [waCard(), installCard(), emptyFirst()];
-    return [waCard(), digestCard(), installCard(), linkCard(), meetingsPanel(), deliveriesPanel(), transitPanel(), moneyHead(), moneyCards(), rateLine()];
+    return [waCard(), digestCard(), calCard(), installCard(), linkCard(), meetingsPanel(), deliveriesPanel(), transitPanel(), moneyHead(), moneyCards(), rateLine()];
   }
 
   // ---------- accounts ----------
@@ -1684,7 +1783,7 @@
             !m.done && daysUntil(m.date) >= 0 && m.id !== justMeet ? calButton(meetingEvent(j, m), "") : null,
             meetEditBtn(m, "g"),
             h("button",{class:"btn ghost sm danger",type:"button","aria-label":"حذف الاجتماع",onclick:()=>{ const nx = bodyOf(j); nx.meetings = meetingsOf(j).filter(x=>x.id!==m.id); save(nx,"تم حذف الاجتماع"); }}, icon("i-x"))))) : (!meetDraft ? h("div",{class:"hint",style:"margin-top:4px"},"لا توجد اجتماعات.") : null),
-          justMeet && meetingsOf(j).some(m => m.id === justMeet) ? h("div",{class:"cal-tip"},
+          justMeet && !autoCal() && meetingsOf(j).some(m => m.id === justMeet) ? h("div",{class:"cal-tip"},
             h("div",null, h("b",null,"خلّي موبايلك يفكّرك"), h("span",null,"أضفه لتقويمك، فيجيلك تنبيه قبله بنص ساعة حتى لو التطبيق مقفول.")),
             calButton({...meetingEvent(j, meetingsOf(j).find(m => m.id === justMeet)), key:"tip-" + justMeet}),
             h("button",{class:"btn ghost sm",type:"button","aria-label":"إغلاق",onclick:()=>{ justMeet = ""; renderSheet(); }}, icon("i-x"))) : null,
@@ -1768,8 +1867,9 @@
     const a = h("a",{href:url,download:"daftar-" + ev.date + ".ics"}); document.body.append(a); a.click();
     setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 1500);
   }
+  const autoCal = () => !!(settings.drive && gauth.cal);
   function calButton(ev, label){
-    if (!ev.date) return null;
+    if (!ev.date || autoCal()) return null;
     const txt = label === "" ? null : (label || (isMobile ? "أضف لتقويم موبايلي" : "أضف للتقويم"));
     const at = {class:"btn sm cal" + (txt ? "" : " icon-only"),type:"button",title:"أضف للتقويم","aria-label":"أضف للتقويم"};
     if (isAndroid) return h("button",{...at,onclick:()=>openGoogle(ev)}, icon("i-cal"), txt);
@@ -1822,6 +1922,8 @@
     if (settings.drive){
       return h("section",{class:"panel"}, head, h("div",null,
         h("p",null,"✓ داخل بحساب جوجل" + (gauth.email ? ": " : ""), gauth.email ? h("b",{dir:"ltr"}, gauth.email) : null),
+        gauth.cal ? h("p",{class:"note"},"📅 الميتنجات والتسليمات بتنزل لوحدها على تقويم «دفتر المصمم» في Google Calendar، وبيفكّرك على الموبايل واللاب.")
+          : h("div",{class:"cal-tip"}, h("div",null, h("b",null,"خلّي التقويم يفكّرك لوحده"), h("span",null,"ضغطة واحدة، وأي ميتنج أو تسليم ينزل على Google Calendar ويفكّرك على كل أجهزتك.")), h("button",{class:"btn primary sm",type:"button",onclick:signIn},"فعّل")),
         h("p",{class:"note"},"على أي جهاز تاني: افتح دفتر المصمم، واضغط «الدخول بحساب جوجل» بنفس الحساب. أي تعديل هيظهر على الكل خلال ثواني."),
         syncErr === "سجّل الدخول بجوجل تاني" ? h("div",{class:"row-btns"}, gBtn("الدخول تاني"))
           : h("div",{class:"row-btns"}, h("button",{class:"btn",type:"button",onclick:()=>sync(true)},"مزامنة الآن")),
@@ -2244,6 +2346,10 @@
   if (location.hash.startsWith("#pair=")){ const code = location.hash; try { history.replaceState(null, "", location.pathname + "#home"); } catch(e){} setTimeout(() => applyPair(code), 300); }
   if (isLocked()){ if (settings.lock && settings.lock.on) renderLock(); else document.documentElement.removeAttribute("data-locked"); }
   render();
+  if (settings.drive && navigator.onLine) setTimeout(async () => {
+    try { if (!gauth.cal){ const rt = await keyFile(); if (rt && rt !== gauth.rt){ gauth.rt = rt; gauth.at = ""; saveGauth(); } await accessToken(true); } } catch(e){}
+    if (gauth.cal) scheduleCal(0);
+  }, 3000);
   runSplash();
   if (isLocked() && settings.lock.cred && !document.documentElement.hasAttribute("data-splash")) setTimeout(tryBio, 300);
   fetchRates();
