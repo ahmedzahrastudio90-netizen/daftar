@@ -666,6 +666,24 @@
     // once a day, when the app opens
     digestSlots();
   }
+  // a sample meeting 32 minutes from now: Google Calendar reminds you in ~2 minutes on every device, even with the app closed
+  function tryMeeting(){
+    const at = new Date(Date.now() + 32 * 60e3), tm = String(at.getHours()).padStart(2,"0") + ":" + String(at.getMinutes()).padStart(2,"0");
+    const d0 = at.getFullYear() + "-" + String(at.getMonth()+1).padStart(2,"0") + "-" + String(at.getDate()).padStart(2,"0");
+    const id = newId(); all[id] = {id, kind:"meet", title:"ميتنج تجريبي 🔔", with:"تجربة الإشعارات", date:d0, time:tm, notes:"اتعمل عشان نجرب الإشعارات — امسحه بعد التجربة", done:false, updatedAt:Date.now(), dirty:true};
+    persist(); refreshJobs(); scheduleSync(); if (typeof render === "function" && document.getElementById("content")?.childElementCount) render();
+    const alertAt = new Date(at.getTime() - 30 * 60e3), alertTxt = fmtTime(String(alertAt.getHours()).padStart(2,"0") + ":" + String(alertAt.getMinutes()).padStart(2,"0"));
+    setTimeout(() => toast("اتعمل ميتنج تجريبي الساعة " + fmtTime(tm) + " — لحظة بحطه في التقويم…", 6000), 300);
+    setTimeout(async () => {
+      if (settings.drive && navigator.onLine){ try { await accessToken(true); } catch(e){} }
+      if (settings.drive && gauth.cal){
+        for (let i = 0; i < 30 && calBusy; i++) await new Promise(r => setTimeout(r, 500));
+        try { await calSync(); } catch(e){}
+        const ok = LS.get("ledger.calSynced", {})[hexId("m" + id)];
+        toast(ok ? "✓ اتحط في Google Calendar. اقفل التطبيق دلوقتي — الإشعار هيوصلك الساعة " + alertTxt : "مقدرتش أحطه في التقويم. اتأكد من النت وجرّب تاني.", 12000);
+      } else toast("التقويم لسه مش متفعّل على الجهاز ده. اضغط «فعّل» في كارت التقويم. وسيب التطبيق مفتوح، الإشعار هيوصلك الساعة " + alertTxt, 12000);
+    }, 1200);
+    }
   // test: a sample alert in 15 seconds on this device and on every device signed in with the same account
   async function testPing(){
     if ("Notification" in window && Notification.permission === "default") await Notification.requestPermission();
@@ -1366,7 +1384,7 @@
           h("div",{class:"row-btns"},
             "Notification" in window && Notification.permission === "granted" ? h("span",{class:"cd c-done"},"✓ إشعارات التطبيق مفعّلة")
               : h("button",{class:"btn sm",type:"button",onclick:enableNotify},"تفعيل إشعارات التطبيق"),
-            h("button",{class:"btn sm primary",type:"button",onclick:testPing}, "🔔 جرّب الإشعار"),
+            h("button",{class:"btn sm primary",type:"button",onclick:()=>{ if (autoCal()) tryMeeting(); else testPing(); }}, "🔔 جرّب الإشعار"),
             h("span",{class:"hint"},"وتعرض أيقونة التطبيق عدد المشاريع التي اقترب موعد تسليمها.")))),
       h("section",{class:"panel"},
         h("div",{class:"panel-h"}, h("h2",null,"نسخة احتياطية"), h("span",{class:"cd " + (jobs.length && (age===null||age>14) ? "c-soon" : "c-ok")}, last ? "آخر نسخة " + (age === 0 ? "اليوم" : "من " + dayWord(age)) : "لم يتم إنشاء نسخة بعد")),
@@ -2354,22 +2372,7 @@
   // test link: …/#try-meeting makes a sample meeting 32 minutes from now, so the "30 minutes before" alert comes in ~2 minutes
   if (location.hash === "#try-meeting"){
     try { history.replaceState(null, "", location.pathname + "#home"); } catch(e){}
-    view = "home";
-    const at = new Date(Date.now() + 32 * 60e3), tm = String(at.getHours()).padStart(2,"0") + ":" + String(at.getMinutes()).padStart(2,"0");
-    const d0 = at.getFullYear() + "-" + String(at.getMonth()+1).padStart(2,"0") + "-" + String(at.getDate()).padStart(2,"0");
-    const id = newId(); all[id] = {id, kind:"meet", title:"ميتنج تجريبي 🔔", with:"تجربة الإشعارات", date:d0, time:tm, notes:"اتعمل عشان نجرب الإشعارات — امسحه بعد التجربة", done:false, updatedAt:Date.now(), dirty:true};
-    persist(); refreshJobs(); scheduleSync();
-    const alertAt = new Date(at.getTime() - 30 * 60e3), alertTxt = fmtTime(String(alertAt.getHours()).padStart(2,"0") + ":" + String(alertAt.getMinutes()).padStart(2,"0"));
-    setTimeout(() => toast("اتعمل ميتنج تجريبي الساعة " + fmtTime(tm) + " — لحظة بحطه في التقويم…", 6000), 3800);
-    setTimeout(async () => {
-      if (settings.drive && navigator.onLine){ try { await accessToken(true); } catch(e){} }
-      if (settings.drive && gauth.cal){
-        for (let i = 0; i < 30 && calBusy; i++) await new Promise(r => setTimeout(r, 500));
-        try { await calSync(); } catch(e){}
-        const ok = LS.get("ledger.calSynced", {})[hexId("m" + id)];
-        toast(ok ? "✓ اتحط في Google Calendar. اقفل التطبيق دلوقتي — الإشعار هيوصلك الساعة " + alertTxt : "مقدرتش أحطه في التقويم. اتأكد من النت وجرّب تاني.", 12000);
-      } else toast("التقويم لسه مش متفعّل على الجهاز ده. اضغط «فعّل» في كارت التقويم. وسيب التطبيق مفتوح، الإشعار هيوصلك الساعة " + alertTxt, 12000);
-    }, 4500);
+    view = "home"; tryMeeting();
   }
   if (location.hash.startsWith("#pair=")){ const code = location.hash; try { history.replaceState(null, "", location.pathname + "#home"); } catch(e){} setTimeout(() => applyPair(code), 300); }
   if (isLocked()){ if (settings.lock && settings.lock.on) renderLock(); else document.documentElement.removeAttribute("data-locked"); }
