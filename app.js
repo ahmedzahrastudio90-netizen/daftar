@@ -2358,8 +2358,17 @@
     const at = new Date(Date.now() + 32 * 60e3), tm = String(at.getHours()).padStart(2,"0") + ":" + String(at.getMinutes()).padStart(2,"0");
     const d0 = at.getFullYear() + "-" + String(at.getMonth()+1).padStart(2,"0") + "-" + String(at.getDate()).padStart(2,"0");
     const id = newId(); all[id] = {id, kind:"meet", title:"ميتنج تجريبي 🔔", with:"تجربة الإشعارات", date:d0, time:tm, notes:"اتعمل عشان نجرب الإشعارات — امسحه بعد التجربة", done:false, updatedAt:Date.now(), dirty:true};
-    persist(); refreshJobs(); scheduleSync(); setTimeout(() => scheduleCal(0), 1500);
-    setTimeout(() => toast("اتعمل ميتنج تجريبي الساعة " + fmtTime(tm) + " — الإشعار هيوصلك بعد دقيقتين تقريباً", 8000), 4200);
+    persist(); refreshJobs(); scheduleSync();
+    const alertAt = new Date(at.getTime() - 30 * 60e3), alertTxt = fmtTime(String(alertAt.getHours()).padStart(2,"0") + ":" + String(alertAt.getMinutes()).padStart(2,"0"));
+    setTimeout(() => toast("اتعمل ميتنج تجريبي الساعة " + fmtTime(tm) + " — لحظة بحطه في التقويم…", 6000), 3800);
+    setTimeout(async () => {
+      if (settings.drive && navigator.onLine){ try { await accessToken(true); } catch(e){} }
+      if (settings.drive && gauth.cal){
+        try { await calSync(); } catch(e){}
+        const ok = LS.get("ledger.calSynced", {})[hexId("m" + id)];
+        toast(ok ? "✓ اتحط في Google Calendar. اقفل التطبيق دلوقتي — الإشعار هيوصلك الساعة " + alertTxt : "مقدرتش أحطه في التقويم. اتأكد من النت وجرّب تاني.", 12000);
+      } else toast("التقويم لسه مش متفعّل على الجهاز ده. اضغط «فعّل» في كارت التقويم. وسيب التطبيق مفتوح، الإشعار هيوصلك الساعة " + alertTxt, 12000);
+    }, 4500);
   }
   if (location.hash.startsWith("#pair=")){ const code = location.hash; try { history.replaceState(null, "", location.pathname + "#home"); } catch(e){} setTimeout(() => applyPair(code), 300); }
   if (isLocked()){ if (settings.lock && settings.lock.on) renderLock(); else document.documentElement.removeAttribute("data-locked"); }
